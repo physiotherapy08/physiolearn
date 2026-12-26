@@ -427,6 +427,7 @@
   async function importPage() {
     var w = overlay('pl-imp', '<div class="pl-card" style="max-width:520px"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><h2>استيراد المحتوى</h2><button class="pl-x" id="pl-ix" style="height:36px;padding:0 14px">إغلاق</button></div>' +
       '<p>اختر ملف الاستيراد (JSON) الذي جهّزه لك Claude بعد الفرز. يُضاف كل شيء <b>كمسودّات</b>، فلا يراه الطلاب حتى تنشره.</p>' +
+      '<label style="display:flex;align-items:center;gap:8px;margin:4px 0 10px;font-size:14px;cursor:pointer"><input type="checkbox" id="pl-ipub" style="width:18px;height:18px"> انشرها مباشرة للطلاب (بدون مسودّات)</label>' +
       '<button class="pl-go" id="pl-ipick">اختيار ملف الاستيراد</button><input type="file" id="pl-ifile" accept=".json,application/json" hidden><div id="pl-ib"></div></div>');
     w.querySelector('#pl-ix').onclick = function () { w.remove(); };
     var box = w.querySelector('#pl-ib');
@@ -436,7 +437,9 @@
       var data; try { data = JSON.parse(await f.text()); } catch (e) { box.innerHTML = '<p class="pl-msg err">الملف ليس ملف استيراد صحيحاً.</p>'; return; }
       var items = Array.isArray(data) ? data : (data.items || []);
       var nodes = Object.keys(cache.nodes || {}).map(function (id) { return Object.assign({ id: id }, cache.nodes[id]); });
-      var newNodes = [], newRes = [], skipped = [];
+      var newNodes = [], newRes = [], skipped = [], dup = 0;
+      var pub = w.querySelector('#pl-ipub').checked;
+      var haveUrl = {}; Object.keys(cache.resources || {}).forEach(function (id) { var u = (cache.resources[id] || {}).fileUrl; if (u) haveUrl[u] = 1; });
       var norm = function (x) { return String(x || '').trim().toLowerCase(); };
       function findOrMake(type, name, parentId, extra) {
         var hit = nodes.concat(newNodes).find(function (n) { return n.type === type && (n.parentId || null) === (parentId || null) && norm(n.name) === norm(name); });
@@ -446,22 +449,27 @@
       }
       items.forEach(function (it, i) {
         var inst = it.inst === 'uoz' || /نزوى/.test(it.inst || '') ? 'uoz' : 'oc';
-        var y = nodes.find(function (n) { return n.type === 'year' && !n.parentId && (n.inst || 'oc') === inst && norm(n.name) === norm(it.year); });
+        if (it.fileUrl && haveUrl[it.fileUrl]) { dup++; return; }
+        var y;
+        if (it.project) {
+          y = nodes.concat(newNodes).find(function (n) { return n.proj && n.type === 'year' && !n.parentId && (n.inst || 'oc') === inst; });
+          if (!y) { y = { id: 'proj-' + inst, type: 'year', name: 'المشروع', parentId: null, inst: inst, proj: true, at: 9e12 }; newNodes.push(y); }
+        } else y = nodes.find(function (n) { return n.type === 'year' && !n.parentId && !n.proj && (n.inst || 'oc') === inst && norm(n.name) === norm(it.year); });
         if (!y) { skipped.push((i + 1) + ': لم أجد «' + (it.year || '?') + '»'); return; }
-        var sm = nodes.find(function (n) { return n.type === 'semester' && n.parentId === y.id && norm(n.name) === norm(it.semester); });
+        var sm = it.project && it.semester ? findOrMake('semester', it.semester, y.id) : nodes.find(function (n) { return n.type === 'semester' && n.parentId === y.id && norm(n.name) === norm(it.semester); });
         if (!sm) { skipped.push((i + 1) + ': لم أجد «' + (it.semester || '?') + '» في ' + y.name); return; }
         if (!it.subject || !it.title) { skipped.push((i + 1) + ': بدون مادة أو عنوان'); return; }
         var su = findOrMake('subject', it.subject, sm.id), tp = it.topic ? findOrMake('topic', it.topic, su.id) : null;
         var CAT = { summary: 'summary', 'ملخص': 'summary', lecture: 'pdf', 'محاضرة': 'pdf', questions: 'quiz', 'أسئلة اختبار': 'quiz' };
-        var now = Date.now() + i, r = { type: it.type || 'summary', cat: CAT[it.category] || (it.type === 'pdf' ? 'pdf' : (it.type || 'summary')), title: String(it.title).trim(), desc: it.desc || '', status: 'draft', createdAt: now, updatedAt: now, topicId: (tp || su).id };
+        var now = Date.now() + i, r = { type: it.type || 'summary', cat: CAT[it.category] || (it.type === 'pdf' ? 'pdf' : (it.type || 'summary')), title: String(it.title).trim(), desc: it.desc || '', status: pub ? 'published' : 'draft', createdAt: now, updatedAt: now, topicId: (tp || su).id };
         if (r.type === 'summary') r.body = it.body || '';
         if (r.type === 'quiz') r.questions = (it.questions || []).filter(function (q) { return q && q.q && q.opts && q.opts.length >= 2; });
         if (it.fileUrl) { r.fileUrl = it.fileUrl; r.fileName = it.fileName || 'Google Drive'; r.fileSize = 0; }
         newRes.push({ id: uid(), data: r });
       });
-      box.innerHTML = '<div style="background:#F2F6F6;border-radius:14px;padding:12px 14px;margin-top:12px;line-height:1.9;font-size:14px">سيُضاف: <b>' + newRes.length + '</b> مورد كمسودّات' +
+      box.innerHTML = '<div style="background:#F2F6F6;border-radius:14px;padding:12px 14px;margin-top:12px;line-height:1.9;font-size:14px">سيُضاف: <b>' + newRes.length + '</b> مورد ' + (pub ? '<b>منشور مباشرة</b>' : 'كمسودّات') +
         (newNodes.length ? '، و<b>' + newNodes.filter(function (n) { return n.type === 'subject'; }).length + '</b> مادة جديدة، و<b>' + newNodes.filter(function (n) { return n.type === 'topic'; }).length + '</b> موضوع جديد' : '') + '.' +
-        (skipped.length ? '<div style="color:#B42318;margin-top:6px">تخطّي ' + skipped.length + ':<br>' + skipped.slice(0, 8).map(esc).join('<br>') + '</div>' : '') + '</div>' +
+        (dup ? '<div style="color:#5B7078;margin-top:4px">موجود مسبقاً (تُرك): ' + dup + '</div>' : '') + (skipped.length ? '<div style="color:#B42318;margin-top:6px">تخطّي ' + skipped.length + ':<br>' + skipped.slice(0, 8).map(esc).join('<br>') + '</div>' : '') + '</div>' +
         (newRes.length ? '<button class="pl-go" id="pl-igo" style="width:100%;margin-top:10px">استيراد الآن</button>' : '') + '<div class="pl-msg" id="pl-im"></div>';
       var go = box.querySelector('#pl-igo'); if (!go) return;
       go.onclick = async function () {
@@ -473,7 +481,7 @@
           if (r.error) { m.className = 'pl-msg err'; m.textContent = 'تعذّر الاستيراد: ' + r.error.message; go.disabled = false; return; }
         }
         await loadAll();
-        m.textContent = 'تم. ستجدها في لوحة الإدارة ← المحتوى ← مسودات.';
+        m.textContent = pub ? 'تم. الملفات منشورة الآن للطلاب.' : 'تم. ستجدها في لوحة الإدارة ← المحتوى ← مسودات.';
       };
     };
   }
